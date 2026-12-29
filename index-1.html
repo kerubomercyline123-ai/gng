@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gNg</title>
+<style>
+:root{--bg:#f5f4ff;--ink:#17123a;--card:#fff;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#100c2a;--ink:#f3f1ff;--card:#1c1743}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding:24px}
+h1{font-size:40px;margin:0 0 16px}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:12px;margin-bottom:10px;border-radius:14px;border:1px solid #8880}
+input{background:var(--card);color:var(--ink);border-color:#888}
+button{background:#5b3df5;color:#fff}
+[hidden]{display:none}
+img{width:100%;border-radius:14px}
+article{background:var(--card);padding:12px;border-radius:18px;margin-top:12px}
+</style></head><body><main>
+<h1>gNg</h1>
+<section id="out">
+<input id="email" type="email" placeholder="Email" aria-label="Email">
+<input id="pass" type="password" placeholder="Password (6 or more characters)" aria-label="Password">
+<button id="up">Create account</button>
+<button id="in">Log in</button>
+</section>
+<section id="me" hidden>
+<p id="who"></p>
+<input id="name" placeholder="Username" aria-label="Username" maxlength="30">
+<input id="bio" placeholder="Bio" aria-label="Bio" maxlength="160">
+<button id="save">Save profile</button>
+<button id="bye">Log out</button>
+<h2>New post</h2>
+<input id="file" type="file" accept="image/*" aria-label="Photo">
+<input id="cap" placeholder="Caption" aria-label="Caption" maxlength="300">
+<button id="post">Post photo</button>
+<h2>Feed</h2>
+<div id="feed"></div>
+</section>
+<p id="msg" role="status"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient(
+  'https://tkjqevvqzdujswmoqysk.supabase.co',
+  'sb_publishable_NnMlP2Z-WaE-Eg-E_2VtQA_WNT6dz1k');
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+let user;
+
+async function show(session) {
+  user = session && session.user;
+  $('out').hidden = !!user;
+  $('me').hidden = !user;
+  if (!user) return;
+  loadFeed();
+  $('who').textContent = 'Logged in as ' + user.email;
+  const { data, error } = await db.from('profiles')
+    .select('username,bio').eq('id', user.id).single();
+  if (error) return say(error.message);
+  $('name').value = data.username || '';
+  $('bio').value = data.bio || '';
+}
+db.auth.onAuthStateChange((e, s) => setTimeout(() => show(s)));
+
+const login = () => ({ email: $('email').value.trim(), password: $('pass').value });
+
+$('up').onclick = async () => {
+  say('Creating account…');
+  const { data, error } = await db.auth.signUp({ ...login(),
+    options: { emailRedirectTo: location.href.split('#')[0] } });
+  say(error ? error.message : data.session ? 'Welcome!' : 'Check your email to confirm.');
+};
+$('in').onclick = async () => {
+  say('Logging in…');
+  const { error } = await db.auth.signInWithPassword(login());
+  say(error ? error.message : '');
+};
+$('save').onclick = async () => {
+  const { error } = await db.from('profiles')
+    .update({ username: $('name').value.trim() || null, bio: $('bio').value.trim() })
+    .eq('id', user.id);
+  say(!error ? 'Saved' : error.code === '23505' ? 'That username is taken.' : error.message);
+};
+async function loadFeed() {
+  const { data, error } = await db.from('posts')
+    .select('image_path,caption,profiles(username)')
+    .order('created_at', { ascending: false }).limit(20);
+  if (error) return say(error.message);
+  $('feed').replaceChildren(...data.map(p => {
+    const card = document.createElement('article');
+    const name = document.createElement('b');
+    name.textContent = p.profiles.username || 'gNg user';
+    const img = document.createElement('img');
+    img.src = db.storage.from('photos').getPublicUrl(p.image_path).data.publicUrl;
+    img.alt = p.caption || 'Photo';
+    img.loading = 'lazy';
+    const text = document.createElement('p');
+    text.textContent = p.caption || '';
+    card.append(name, img, text);
+    return card;
+  }));
+}
+
+async function shrink(file) {
+  const pic = await createImageBitmap(file);
+  const k = Math.min(1, 1080 / Math.max(pic.width, pic.height));
+  const c = document.createElement('canvas');
+  c.width = pic.width * k;
+  c.height = pic.height * k;
+  c.getContext('2d').drawImage(pic, 0, 0, c.width, c.height);
+  return new Promise(done => c.toBlob(done, 'image/jpeg', 0.8));
+}
+
+$('post').onclick = async () => {
+  const file = $('file').files[0];
+  if (!file) return say('Choose a photo first.');
+  $('post').disabled = true;
+  say('Posting…');
+  try {
+    const path = user.id + '/' + Date.now() + '.jpg';
+    const up = await db.storage.from('photos')
+      .upload(path, await shrink(file), { contentType: 'image/jpeg' });
+    if (up.error) throw up.error;
+    const row = await db.from('posts')
+      .insert({ image_path: path, caption: $('cap').value.trim() });
+    if (row.error) throw row.error;
+    $('file').value = '';
+    $('cap').value = '';
+    say('Posted!');
+    await loadFeed();
+  } catch (e) {
+    say(e.message);
+  }
+  $('post').disabled = false;
+};
+$('bye').onclick = async () => { await db.auth.signOut(); say(''); };
+</script></body></html>
